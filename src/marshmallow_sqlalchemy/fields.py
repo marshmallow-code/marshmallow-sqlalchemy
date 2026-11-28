@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
-from marshmallow import fields
+from marshmallow import ValidationError, fields
 from marshmallow.utils import is_iterable_but_not_string
 from sqlalchemy import inspect
 from sqlalchemy.orm.exc import NoResultFound
@@ -11,6 +12,9 @@ from sqlalchemy.orm.exc import NoResultFound
 if TYPE_CHECKING:
     from sqlalchemy.ext.declarative import DeclarativeMeta
     from sqlalchemy.orm import MapperProperty
+
+    ColumnFieldSpec = fields.Field | type[fields.Field]
+    ColumnFieldsInput = Mapping[str, ColumnFieldSpec] | ColumnFieldSpec
 
 
 class RelatedList(fields.List):
@@ -29,6 +33,10 @@ class Related(fields.Field):
 
     :param columns: Optional column names on related model. If not provided,
         the primary key(s) of the related model will be used.
+    :param column_fields: Optional marshmallow `Field <marshmallow.fields.Field>`
+        instance/class (for a single related column) or mapping of column names to
+        `Field` instances/classes used to serialize and deserialize the related
+        column value(s).
     """
 
     default_error_messages = {
@@ -40,6 +48,8 @@ class Related(fields.Field):
         self,
         columns: list[str] | str | None = None,
         column: str | None = None,
+        *,
+        column_fields: ColumnFieldsInput | None = None,
         **kwargs,
     ):
         if column is not None:
@@ -53,6 +63,14 @@ class Related(fields.Field):
                 columns = column
         super().__init__(**kwargs)
         self.columns: list[str] = ensure_list(columns or [])
+        if column_fields is not None and not (
+            isinstance(column_fields, Mapping) or _is_field_or_field_cls(column_fields)
+        ):
+            raise TypeError(
+                "`column_fields` must be a marshmallow Field instance, Field class, "
+                "or a mapping of column names to Field instances/classes."
+            )
+        self.column_fields: ColumnFieldsInput | None = column_fields
 
     @property
     def model(self) -> type[DeclarativeMeta] | None:
@@ -86,8 +104,38 @@ class Related(fields.Field):
     def transient(self):
         return self.root.transient
 
+    def _get_column_fields(self) -> dict[str, fields.Field]:
+        if self.column_fields is None:
+            return {}
+        keys = [prop.key for prop in self.related_keys]
+        if isinstance(self.column_fields, Mapping):
+            unknown = set(self.column_fields) - set(keys)
+            if unknown:
+                raise ValueError(
+                    f"Unknown column(s) in `column_fields`: {sorted(unknown)!r}; "
+                    f"expected subset of {keys!r}."
+                )
+            resolved: dict[str, fields.Field] = {}
+            for col_name, field_spec in self.column_fields.items():
+                resolved[col_name] = _resolve_field(field_spec)
+            return resolved
+        if len(keys) != 1:
+            raise ValueError(
+                "A single field in `column_fields` can only be used when referencing "
+                f"a single column; pass a mapping for columns {keys!r}."
+            )
+        return {keys[0]: _resolve_field(self.column_fields)}
+
     def _serialize(self, value, attr, obj):
-        ret = {prop.key: getattr(value, prop.key, None) for prop in self.related_keys}
+        column_fields = self._get_column_fields()
+        ret = {}
+        for prop in self.related_keys:
+            raw_val = getattr(value, prop.key, None)
+            col_field = column_fields.get(prop.key)
+            if col_field is not None and raw_val is not None:
+                ret[prop.key] = col_field._serialize(raw_val, prop.key, value)
+            else:
+                ret[prop.key] = raw_val
         return ret if len(ret) > 1 else next(iter(ret.values()))
 
     def _deserialize(self, value, *args, **kwargs):
@@ -97,11 +145,32 @@ class Related(fields.Field):
         Otherwise, attempt to find an existing instance in the database.
         :param value: The value to deserialize.
         """
-        if not isinstance(value, dict):
+        is_single = not isinstance(value, dict)
+        if is_single:
             if len(self.related_keys) != 1:
                 keys = [prop.key for prop in self.related_keys]
                 raise self.make_error("invalid", value=value, keys=keys)
             value = {self.related_keys[0].key: value}
+        else:
+            value = dict(value)
+
+        column_fields = self._get_column_fields()
+        if column_fields:
+            errors: dict[str, Any] = {}
+            for prop in self.related_keys:
+                col_field = column_fields.get(prop.key)
+                if col_field is not None and prop.key in value:
+                    try:
+                        value[prop.key] = col_field.deserialize(
+                            value[prop.key], attr=prop.key, data=value
+                        )
+                    except ValidationError as err:
+                        if is_single:
+                            raise
+                        errors[prop.key] = err.messages
+            if errors:
+                raise ValidationError(errors)
+
         if self.transient:
             return self.related_model(**value)
         try:
@@ -161,3 +230,19 @@ def get_primary_keys(model: type[DeclarativeMeta]) -> list[MapperProperty]:
 
 def ensure_list(value: Any) -> list:
     return list(value) if is_iterable_but_not_string(value) else [value]
+
+
+def _is_field_or_field_cls(value: Any) -> bool:
+    return isinstance(value, fields.Field) or (
+        isinstance(value, type) and issubclass(value, fields.Field)
+    )
+
+
+def _resolve_field(field_spec: Any) -> fields.Field:
+    if isinstance(field_spec, fields.Field):
+        return field_spec
+    if isinstance(field_spec, type) and issubclass(field_spec, fields.Field):
+        return field_spec()
+    raise TypeError(
+        "Values in `column_fields` must be marshmallow Field instances or classes."
+    )

@@ -10,7 +10,9 @@ from pytest_lazy_fixtures import lf
 
 from marshmallow_sqlalchemy import SQLAlchemyAutoSchema, SQLAlchemySchema, auto_field
 from marshmallow_sqlalchemy.exceptions import IncorrectSchemaTypeError
-from marshmallow_sqlalchemy.fields import Related
+from marshmallow_sqlalchemy.fields import Related, RelatedList
+
+from .conftest import CourseLevel
 
 # -----------------------------------------------------------------------------
 
@@ -750,3 +752,178 @@ def test_dumping_pickle_field(models, teacher):
     assert schema.dump(teacher) == {
         "data": {"foo": "bar"},
     }
+
+
+# https://github.com/marshmallow-code/marshmallow-sqlalchemy/issues/478
+class TestRelatedColumnFields:
+    @pytest.fixture
+    def student_with_course(self, models, session):
+        import datetime as dt  # noqa: PLC0415
+
+        school = models.School(id=100, name="Enum School")
+        course = models.Course(
+            id=101,
+            name="Math 101",
+            cost=10.50,
+            level="Primary",
+            level_with_enum_class=CourseLevel.PRIMARY,
+            has_prereqs=False,
+            started=dt.datetime(2025, 1, 1),
+            grade=1,
+            transcription="intro",
+        )
+        student = models.Student(
+            id=102,
+            full_name="Ada Lovelace",
+            current_school=school,
+            courses=[course],
+        )
+        session.add_all([school, course, student])
+        session.flush()
+        return student, course
+
+    def test_single_column_field_instance_dump_dumps_and_load(
+        self, models, session, student_with_course
+    ):
+        student, course = student_with_course
+
+        class StudentSchema(SQLAlchemySchema):
+            class Meta:
+                model = models.Student
+                load_instance = True
+                sqla_session = session
+
+            full_name = auto_field()
+            courses = RelatedList(
+                Related(
+                    ["level_with_enum_class"],
+                    column_fields=fields.Enum(CourseLevel),
+                )
+            )
+
+        schema = StudentSchema()
+        dumped = schema.dump(student)
+        assert dumped == {"full_name": "Ada Lovelace", "courses": ["PRIMARY"]}
+        assert '"PRIMARY"' in schema.dumps(student)
+
+        loaded = schema.load(dumped)
+        assert loaded.courses == [course]
+
+        loaded_transient = schema.load(dumped, transient=True)
+        assert len(loaded_transient.courses) == 1
+        assert loaded_transient.courses[0].level_with_enum_class is CourseLevel.PRIMARY
+
+        with pytest.raises(ValidationError) as exc_info:
+            schema.load({"full_name": "Ada", "courses": ["INVALID"]})
+        assert "courses" in exc_info.value.messages
+
+    def test_single_column_field_class(self, models, session, student_with_course):
+        student, course = student_with_course
+
+        class CustomLevelField(fields.Field):
+            def _serialize(self, value, attr, obj, **kwargs):
+                return value.name.lower()
+
+            def _deserialize(self, value, attr, data, **kwargs):
+                try:
+                    return CourseLevel[value.upper()]
+                except KeyError as err:
+                    raise ValidationError("Invalid level.") from err
+
+        class StudentSchema(SQLAlchemySchema):
+            class Meta:
+                model = models.Student
+                load_instance = True
+                sqla_session = session
+
+            courses = RelatedList(
+                Related(["level_with_enum_class"], column_fields=CustomLevelField)
+            )
+
+        schema = StudentSchema()
+        dumped = schema.dump(student)
+        assert dumped == {"courses": ["primary"]}
+
+        loaded = schema.load(dumped)
+        assert loaded.courses == [course]
+
+    def test_multiple_columns_mapping_dump_and_load(
+        self, models, session, student_with_course
+    ):
+        student, course = student_with_course
+
+        class StudentSchema(SQLAlchemySchema):
+            class Meta:
+                model = models.Student
+                load_instance = True
+                sqla_session = session
+
+            courses = RelatedList(
+                Related(
+                    ["id", "level_with_enum_class"],
+                    column_fields={"level_with_enum_class": fields.Enum(CourseLevel)},
+                )
+            )
+
+        schema = StudentSchema()
+        dumped = schema.dump(student)
+        assert dumped == {
+            "courses": [{"id": course.id, "level_with_enum_class": "PRIMARY"}]
+        }
+        assert '"PRIMARY"' in schema.dumps(student)
+
+        payload = {"courses": [{"id": course.id, "level_with_enum_class": "PRIMARY"}]}
+        loaded = schema.load(payload)
+        assert loaded.courses == [course]
+        # Input dictionary should not be mutated in place
+        assert payload["courses"][0]["level_with_enum_class"] == "PRIMARY"
+
+        with pytest.raises(ValidationError) as exc_info:
+            schema.load(
+                {"courses": [{"id": course.id, "level_with_enum_class": "INVALID"}]}
+            )
+        assert isinstance(exc_info.value.messages, dict)
+        assert "level_with_enum_class" in exc_info.value.messages["courses"][0]
+
+    def test_column_fields_validation_errors(self, models, teacher):
+        with pytest.raises(TypeError, match="column_fields"):
+            Related(["id"], column_fields="not-a-field")  # type: ignore[arg-type]
+
+        class MultiColBadFieldSchema(SQLAlchemySchema):
+            class Meta:
+                model = models.Teacher
+
+            current_school = Related(["id", "name"], column_fields=fields.String)
+
+        with pytest.raises(ValueError, match="single column"):
+            MultiColBadFieldSchema().dump(teacher)
+
+        class UnknownColSchema(SQLAlchemySchema):
+            class Meta:
+                model = models.Teacher
+
+            current_school = Related(
+                ["id"], column_fields={"nonexistent": fields.Integer}
+            )
+
+        with pytest.raises(ValueError, match="Unknown column"):
+            UnknownColSchema().dump(teacher)
+
+    def test_column_field_with_none_value(self, models, session, student_with_course):
+        student, course = student_with_course
+        course.description = None
+        session.flush()
+
+        class UpperStringField(fields.Field):
+            def _serialize(self, value, attr, obj, **kwargs):
+                return value.upper()
+
+        class StudentSchema(SQLAlchemySchema):
+            class Meta:
+                model = models.Student
+
+            courses = RelatedList(
+                Related(["description"], column_fields=UpperStringField)
+            )
+
+        assert StudentSchema().dump(student) == {"courses": [None]}
