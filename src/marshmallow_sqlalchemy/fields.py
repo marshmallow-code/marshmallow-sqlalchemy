@@ -87,6 +87,8 @@ class Related(fields.Field):
         return self.root.transient
 
     def _serialize(self, value, attr, obj):
+        if value is None:
+            return None
         ret = {prop.key: getattr(value, prop.key, None) for prop in self.related_keys}
         return ret if len(ret) > 1 else next(iter(ret.values()))
 
