@@ -166,7 +166,7 @@ class SQLAlchemySchemaMeta(SchemaMeta):
                 return fields
             foreign_keys = {
                 column.key
-                for column in sa.inspect(opts.model or opts.table).columns  # type: ignore[union-attr]
+                for column in sa.inspect(opts.model or opts.table).columns
                 if column.foreign_keys
             }
 
