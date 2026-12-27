@@ -4,6 +4,10 @@ Changelog
 unreleased
 ++++++++++
 
+Bug fixes:
+
+* Preserve ``None`` when dumping a missing relationship with multiple ``Related`` columns.
+
 Other changes:
 
 * Drop support for Python 3.10.

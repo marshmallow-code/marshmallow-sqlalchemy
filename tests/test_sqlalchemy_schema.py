@@ -750,3 +750,18 @@ def test_dumping_pickle_field(models, teacher):
     assert schema.dump(teacher) == {
         "data": {"foo": "bar"},
     }
+
+
+def test_multiple_related_columns_preserve_none(models):
+    class StudentSchema(SQLAlchemySchema):
+        class Meta:
+            model = models.Student
+
+        current_school = Related(columns=["id", "name"], allow_none=True)
+
+    schema = StudentSchema()
+    student = models.Student(current_school=None)
+    assert schema.dump(student) == {"current_school": None}
+
+    student.current_school = models.School(id=1, name="Example")
+    assert schema.dump(student) == {"current_school": {"id": 1, "name": "Example"}}
