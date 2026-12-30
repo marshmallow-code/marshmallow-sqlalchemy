@@ -29,17 +29,23 @@ class Related(fields.Field):
 
     :param columns: Optional column names on related model. If not provided,
         the primary key(s) of the related model will be used.
+    :param create: If `True` (default), create a new model instance when no
+        matching record exists in the database. If `False`, raise a
+        `ValidationError` instead.
     """
 
     default_error_messages = {
         "invalid": "Could not deserialize related value {value!r}; "
-        "expected a dictionary with keys {keys!r}"
+        "expected a dictionary with keys {keys!r}",
+        "not_found": "Related record does not exist.",
     }
 
     def __init__(
         self,
         columns: list[str] | str | None = None,
         column: str | None = None,
+        *,
+        create: bool = True,
         **kwargs,
     ):
         if column is not None:
@@ -53,6 +59,7 @@ class Related(fields.Field):
                 columns = column
         super().__init__(**kwargs)
         self.columns: list[str] = ensure_list(columns or [])
+        self.create = create
 
     @property
     def model(self) -> type[DeclarativeMeta] | None:
@@ -107,6 +114,8 @@ class Related(fields.Field):
         try:
             result = self._get_existing_instance(self.related_model, value)
         except NoResultFound:
+            if not self.create:
+                raise self.make_error("not_found") from None
             # The related-object DNE in the DB, but we still want to deserialize it
             # ...perhaps we want to add it to the DB later
             return self.related_model(**value)

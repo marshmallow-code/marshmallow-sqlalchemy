@@ -486,6 +486,92 @@ def test_related_when_model_attribute_name_distinct_from_column_name(
     assert TeacherSchema().load(dump_data) is teacher
 
 
+def test_related_create_false_raises_for_missing_record(models, session):
+    class TeacherSchema(SQLAlchemyAutoSchema):
+        class Meta:
+            model = models.Teacher
+            load_instance = True
+            sqla_session = session
+
+        current_school = Related(["name"], create=False)
+
+    with pytest.raises(ValidationError) as exc_info:
+        TeacherSchema().load({"full_name": "Ada", "current_school": {"name": "NoSuch"}})
+    assert exc_info.value.messages == {
+        "current_school": ["Related record does not exist."]
+    }
+
+
+def test_related_create_false_returns_existing_record(models, session, teacher):
+    class TeacherSchema(SQLAlchemyAutoSchema):
+        class Meta:
+            model = models.Teacher
+            load_instance = True
+            sqla_session = session
+
+        current_school = Related(["id", "name"], create=False)
+
+    loaded = TeacherSchema().load(
+        {
+            "full_name": "Ada",
+            "current_school": {
+                "id": teacher.current_school.id,
+                "name": teacher.current_school.name,
+            },
+        }
+    )
+    assert loaded.current_school is teacher.current_school
+
+
+def test_related_create_false_primary_key_lookup_and_custom_error(models, session):
+    class TeacherSchema(SQLAlchemyAutoSchema):
+        class Meta:
+            model = models.Teacher
+            load_instance = True
+            sqla_session = session
+
+        current_school = Related(
+            create=False, error_messages={"not_found": "School missing."}
+        )
+
+    with pytest.raises(ValidationError) as exc_info:
+        TeacherSchema().load({"full_name": "Ada", "current_school": 999999})
+    assert exc_info.value.messages == {"current_school": ["School missing."]}
+
+
+def test_related_create_default_creates_missing_record(models, session):
+    class TeacherSchema(SQLAlchemyAutoSchema):
+        class Meta:
+            model = models.Teacher
+            load_instance = True
+            sqla_session = session
+
+        current_school = Related(["name"])
+
+    loaded = TeacherSchema().load(
+        {"full_name": "Ada", "current_school": {"name": "New School"}}
+    )
+    assert isinstance(loaded.current_school, models.School)
+    assert loaded.current_school.name == "New School"
+
+
+def test_related_create_false_transient_still_instantiates(models, session):
+    class TeacherSchema(SQLAlchemyAutoSchema):
+        class Meta:
+            model = models.Teacher
+            load_instance = True
+            sqla_session = session
+
+        current_school = Related(["name"], create=False)
+
+    loaded = TeacherSchema().load(
+        {"full_name": "Ada", "current_school": {"name": "Transient School"}},
+        transient=True,
+    )
+    assert isinstance(loaded.current_school, models.School)
+    assert loaded.current_school.name == "Transient School"
+
+
 # https://github.com/marshmallow-code/marshmallow-sqlalchemy/issues/338
 def test_auto_field_works_with_assoc_proxy(models):
     class StudentSchema(SQLAlchemySchema):
