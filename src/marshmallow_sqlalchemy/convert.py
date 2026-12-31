@@ -90,6 +90,12 @@ def _enum_field_factory(
     )
 
 
+def _set_field_factory(
+    converter: ModelConverter, data_type: mysql.SET
+) -> Callable[[], fields.List]:
+    return functools.partial(fields.List, fields.String())
+
+
 class ModelConverter:
     """Converts a SQLAlchemy model into a dictionary of corresponding
     marshmallow `Fields <marshmallow.fields.Field>`.
@@ -117,7 +123,7 @@ class ModelConverter:
         postgresql.TIME: fields.Time,
         mysql.BIT: fields.Integer,
         mysql.YEAR: fields.Integer,
-        mysql.SET: fields.List,
+        mysql.SET: _set_field_factory,
         mysql.ENUM: fields.Field,
         mysql.INTEGER: fields.Integer,
         mysql.DATETIME: fields.DateTime,
@@ -435,7 +441,13 @@ class ModelConverter:
         # Skip UUID and Enum columns
         # - https://github.com/marshmallow-code/marshmallow-sqlalchemy/issues/54
         # - https://github.com/marshmallow-code/marshmallow-sqlalchemy/issues/673
-        if hasattr(column.type, "length") and not kwargs.get("dump_only"):
+        # Also skip SET columns: their length is that of the longest member,
+        # not a limit on the number of selected members.
+        if (
+            hasattr(column.type, "length")
+            and not isinstance(column.type, mysql.SET)
+            and not kwargs.get("dump_only")
+        ):
             column_length = column.type.length
             if column_length is not None:
                 try:

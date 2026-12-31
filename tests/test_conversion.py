@@ -266,6 +266,19 @@ class TestPropertyFieldConversion:
         assert type(field) is fields.List
         assert type(field.inner) is fields.Float
 
+    def test_convert_mysql_SET(self, converter):
+        prop = make_property(mysql.SET("read", "write", "execute"))
+        field = converter.property2field(prop)
+        assert type(field) is fields.List
+        assert type(field.inner) is fields.String
+        # The column's length is the longest member's, not a limit on the list
+        assert field.validators == []
+        assert field.deserialize(["read", "write", "execute"]) == [
+            "read",
+            "write",
+            "execute",
+        ]
+
     def test_convert_TSVECTOR(self, converter):
         prop = make_property(postgresql.TSVECTOR)
         with pytest.raises(ModelConversionError):
