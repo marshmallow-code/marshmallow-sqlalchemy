@@ -4,6 +4,10 @@ Changelog
 unreleased
 ++++++++++
 
+Bug fixes:
+
+* Fix conversion of MySQL ``SET`` columns, which raised ``TypeError``.
+
 Other changes:
 
 * Drop support for Python 3.10.
